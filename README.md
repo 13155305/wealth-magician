@@ -59,29 +59,12 @@ wealth-magician/
 
 ---
 
-## 3. Yahoo Finance 校正市場資料集 (`2026-12-24` 基準)
+## 3. `finance.yahoo.com` 月資料 + 歷史匯率換算
 
-- **匯率 (`USDTWD=X`)**：`1 USD = 33.04 TWD`（中央銀行 `2026/12/24` 收盤參考價 `33.043`）。
-- **分割與還原權值處理**：`NVDA` 已依 `2024/06` 10-for-1 分割還原；`0050.TW` 已依 `2025/06` 4-for-1 分割還原；台股高股息 ETF (`0056.TW`、`00878.TW`) 採含息總報酬校準。
-- **債券 ETF 預期報酬**：`TLT` (`4.88%`)、`IEF` (`4.14%`)、`00679B.TW` (`4.26%`) 保留 2021–2026 真實升息回撤歷史價格序列，前瞻年化預期報酬則以最新 TTM 到期殖利率 (YTM) 作為基準。
-
-| 代號 | 名稱 | 幣別 | 參考收盤價 | 預期年化報酬 | 年化波動度 |
-| :--- | :--- | :---: | ---: | ---: | ---: |
-| `2330.TW` | 台積電 | TWD | `2,120.00` | `24.8%` | `30.2%` |
-| `NVDA` | 輝達 NVIDIA | USD | `135.62` | `31.6%` | `47.1%` |
-| `0056.TW` | 元大高股息 | TWD | `44.32` | `12.5%` | `17.6%` |
-| `00878.TW` | 國泰永續高股息 | TWD | `27.45` | `12.8%` | `16.9%` |
-| `0050.TW` | 元大台灣50 | TWD | `87.05` | `16.8%` | `23.3%` |
-| `SPY` | S&P 500 指數 ETF | USD | `729.48` | `11.5%` | `17.8%` |
-| `QQQ` | 那斯達克100 ETF | USD | `667.38` | `15.6%` | `23.8%` |
-| `AAPL` | 蘋果 Apple | USD | `342.43` | `16.5%` | `24.5%` |
-| `MSFT` | 微軟 Microsoft | USD | `458.91` | `16.6%` | `23.7%` |
-| `2454.TW` | 聯發科 | TWD | `3,515.00` | `22.5%` | `36.9%` |
-| `2881.TW` | 富邦金 | TWD | `124.50` | `12.2%` | `20.6%` |
-| `TLT` | 美國20年公債 ETF | USD | `79.89` | `4.88%` | `16.1%` |
-| `IEF` | 美國7-10年公債 ETF | USD | `90.75` | `4.14%` | `12.5%` |
-| `00679B.TW` | 元大美債20年 | TWD | `26.27` | `4.26%` | `14.8%` |
-| `GLD` | 黃金現貨 ETF | USD | `331.31` | `11.9%` | `16.6%` |
+- **原始股價來源**：`.github/workflows/update-market-data.yml` 透過 `yfinance` 直接從 `finance.yahoo.com` 抓取 2021-01 至最新交易日的月收盤資料（採用含息與分割還原後之 `Adj Close`），儲存於 `data/yahoo_monthly_prices.csv` 與 `data/yahoo_finance_quotes.csv`。
+- **各月當期匯率換算 (`data/usdtwd_monthly.csv`)**：抓取 `USDTWD=X` 同期間月收盤匯率，所有美股／美元計價 ETF（如 `NVDA`、`SPY`、`QQQ`、`AAPL`、`MSFT`、`TLT`、`IEF`、`GLD`）皆於**該月當期匯率**換算為新台幣後，再計算月報酬率、波動度、Ledoit-Wolf 共變異數矩陣與實證回測，完整反映新台幣投資人承擔之匯率風險。
+- **下單試算匯率**：前端 `js/assets-data.js` 直接讀取 `EMPIRICAL_DATASET.pipelineAudit.usdTwdRate` 與 `asOfDate`，不寫死匯率。
+- **前瞻預期報酬 (`expectedReturn`)**：採用無匯率偏誤之長期週期假設（債券 ETF `TLT`、`IEF`、`00679B.TW` 採最新殖利率基準），並於 `empiricalReturnTwd` 另行記錄新台幣實證年化報酬；`js/quant-engine.js` 中度相關性警示門檻設為 `0.55`（高度警示 `0.70`）。
 
 ---
 
@@ -92,18 +75,19 @@ wealth-magician/
 
 ---
 
-## 5. 本機執行與驗證指令
+## 5. 本機與 GitHub Actions 同步指令
 
 ```bash
-# 1. 執行 Python 自動化資料清洗與 Ledoit-Wolf 收縮矩陣管道
-python3 scripts/data_pipeline.py --regenerate
-
-# (選用) 若於可連網環境執行，可直接透過 yfinance 線上更新 Yahoo Finance 月收盤資料
+# 1. 由 GitHub Actions 自動從 finance.yahoo.com 更新最新月資料與 USDTWD=X (需具備網路存取)
+pip install yfinance
 python3 scripts/data_pipeline.py --fetch-live
 
-# 2. 執行單元測試 (驗證相關矩陣、Capped Markowitz、Baseline 對比、XAI 歸因、RiskFit、FinOps)
+# 2. 若於離線環境僅重跑本地資料清洗與 Ledoit-Wolf 收縮矩陣
+python3 scripts/data_pipeline.py
+
+# 3. 執行單元測試 (驗證相關矩陣、歷史匯率換算、Capped Markowitz、XAI 歸因、RiskFit、FinOps)
 npm test
 
-# 3. 啟動本機靜態伺服器預覽 Web UI
+# 4. 啟動本機靜態伺服器預覽 Web UI
 python3 -m http.server 8080
 ```

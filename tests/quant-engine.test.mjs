@@ -27,11 +27,17 @@ import {
 
 test('Empirical dataset & Python ETL audit are loaded and positive-definite', () => {
   assert.equal(ASSETS.length, 15);
-  assert.equal(USD_TWD_RATE, 33.04);
-  assert.equal(ASSET_MAP['2330.TW'].price, 2120);
-  assert.equal(ASSET_MAP['NVDA'].price, 135.62);
-  assert.equal(ASSET_MAP['0050.TW'].price, 87.05);
-  assert.equal(ASSET_MAP['TLT'].price, 79.89);
+  assert.equal(USD_TWD_RATE, PIPELINE_AUDIT.usdTwdRate);
+  assert.ok(USD_TWD_RATE >= 25 && USD_TWD_RATE <= 40);
+  assert.equal(PIPELINE_AUDIT.fxSeriesFile, 'data/usdtwd_monthly.csv');
+  for (const a of ASSETS) {
+    assert.ok(a.price > 0, `${a.ticker} price should be > 0`);
+    if (a.currency === 'USD') {
+      assert.ok(Math.abs(a.priceTwd - a.price * USD_TWD_RATE) < 0.1, `${a.ticker} priceTwd mismatch`);
+    } else {
+      assert.equal(a.priceTwd, a.price);
+    }
+  }
   assert.ok(PIPELINE_AUDIT.dedupRemoved >= 1);
   assert.ok(PIPELINE_AUDIT.missingFilled >= 1);
   assert.ok(PIPELINE_AUDIT.outliersWinsorized >= 1);

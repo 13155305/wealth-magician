@@ -1,4 +1,4 @@
-import { ASSETS, ASSET_MAP, PRESET_RECIPES, DEFAULT_RISK_FREE_RATE } from './assets-data.js';
+import { ASSETS, ASSET_MAP, PRESET_RECIPES, DEFAULT_RISK_FREE_RATE, USD_TWD_RATE, MARKET_DATA_AS_OF } from './assets-data.js';
 import { computePortfolioMetrics, detectRiskWarnings, normalizeWeights } from './quant-engine.js';
 import { runMarkowitzAnalysis } from './markowitz.js';
 import { runAllStressTests } from './stress-test.js';
@@ -567,6 +567,10 @@ function renderExecutionTab(assets, metrics, stress2008) {
     });
   }
 
+  const fxNote = $('fx-rate-note');
+  if (fxNote) {
+    fxNote.textContent = `依 Yahoo Finance 收盤價 (${MARKET_DATA_AS_OF}) 與當日匯率 1 USD = ${USD_TWD_RATE.toFixed(2)} TWD 換算；歷史報酬與波動已按各月當期匯率換算為台幣。`;
+  }
   const sheet = buildActionableOrderSheet(assets, metrics.weights, state.budget);
   $('order-sheet-table').innerHTML = `
     <table class="diff-table">

@@ -240,7 +240,7 @@ export function detectRiskWarnings(assets, rawWeights, corrMatrix) {
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       const corr = corrMatrix[i][j];
-      if (weights[i] >= 0.1 && weights[j] >= 0.1 && weights[i] + weights[j] >= 0.35 && corr >= 0.62) {
+      if (weights[i] >= 0.1 && weights[j] >= 0.1 && weights[i] + weights[j] >= 0.35 && corr >= 0.55) {
         warnings.push({
           id: `corr-${assets[i].ticker}-${assets[j].ticker}`,
           severity: corr >= 0.7 ? 'high' : 'medium',

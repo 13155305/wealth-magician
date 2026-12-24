@@ -1,8 +1,8 @@
 import { EMPIRICAL_DATASET } from './empirical-dataset.js';
 
 export const DEFAULT_RISK_FREE_RATE = 0.02;
-export const USD_TWD_RATE = 33.04;
-export const MARKET_DATA_AS_OF = '2026-12-24';
+export const USD_TWD_RATE = EMPIRICAL_DATASET.pipelineAudit.usdTwdRate;
+export const MARKET_DATA_AS_OF = EMPIRICAL_DATASET.pipelineAudit.asOfDate;
 
 export const PIPELINE_AUDIT = EMPIRICAL_DATASET.pipelineAudit;
 export const RETURN_DATES = EMPIRICAL_DATASET.returnDates;
