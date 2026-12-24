@@ -1,0 +1,16 @@
+ticker,name,currency,close,usd_twd_at_close,close_twd,as_of_date,source_url
+2330.TW,台積電,TWD,2120.00,33.0050,2120.00,2026-12-24,https://finance.yahoo.com/quote/2330.TW/
+NVDA,輝達 NVIDIA,USD,140.81,33.0050,4647.43,2026-12-23,https://finance.yahoo.com/quote/NVDA/
+0056.TW,元大高股息,TWD,44.76,33.0050,44.76,2026-12-24,https://finance.yahoo.com/quote/0056.TW/
+00878.TW,國泰永續高股息,TWD,27.71,33.0050,27.71,2026-12-24,https://finance.yahoo.com/quote/00878.TW/
+0050.TW,元大台灣50,TWD,89.25,33.0050,89.25,2026-12-24,https://finance.yahoo.com/quote/0050.TW/
+SPY,S&P 500 指數 ETF,USD,734.44,33.0050,24240.19,2026-12-23,https://finance.yahoo.com/quote/SPY/
+QQQ,那斯達克100 ETF,USD,677.26,33.0050,22352.97,2026-12-23,https://finance.yahoo.com/quote/QQQ/
+AAPL,蘋果 Apple,USD,342.43,33.0050,11301.90,2026-12-23,https://finance.yahoo.com/quote/AAPL/
+MSFT,微軟 Microsoft,USD,460.21,33.0050,15189.23,2026-12-23,https://finance.yahoo.com/quote/MSFT/
+2454.TW,聯發科,TWD,3515.00,33.0050,3515.00,2026-12-24,https://finance.yahoo.com/quote/2454.TW/
+2881.TW,富邦金,TWD,124.50,33.0050,124.50,2026-12-24,https://finance.yahoo.com/quote/2881.TW/
+TLT,美國20年公債 ETF,USD,79.89,33.0050,2636.77,2026-12-23,https://finance.yahoo.com/quote/TLT/
+IEF,美國7-10年公債 ETF,USD,90.75,33.0050,2995.20,2026-12-23,https://finance.yahoo.com/quote/IEF/
+00679B.TW,元大美債20年,TWD,26.29,33.0050,26.29,2026-12-24,https://finance.yahoo.com/quote/00679B.TWO/
+GLD,黃金現貨 ETF,USD,331.31,33.0050,10934.89,2026-12-23,https://finance.yahoo.com/quote/GLD/
