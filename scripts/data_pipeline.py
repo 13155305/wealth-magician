@@ -255,6 +255,7 @@ ASSET_META = [
     },
     {
         "ticker": "00679B.TW",
+        "yahooTicker": "00679B.TWO",
         "name": "元大美債20年",
         "shortName": "元大美債",
         "sector": "政府公債",
@@ -352,6 +353,40 @@ def build_raw_csv_from_yahoo(yahoo_csv_path, raw_csv_path):
         w.writerows(dirty_rows)
 
 
+def _fetch_ticker_history(yf, candidate_tickers, start="2021-01-01"):
+    """依序嘗試候選代號，優先抓 1mo，不足時改抓 1d 並彙整為月收盤與最新 5d 收盤"""
+    last_err = None
+    for sym in candidate_tickers:
+        for attempt in range(2):
+            try:
+                tk = yf.Ticker(sym)
+                mo_df = tk.history(start=start, interval="1mo", auto_adjust=False)
+                mo_series = _extract_monthly_series(mo_df)
+                if len(mo_series) < 12:
+                    d1_df = tk.history(start=start, interval="1d", auto_adjust=False)
+                    d1_monthly = _extract_monthly_series(d1_df)
+                    if len(d1_monthly) > len(mo_series):
+                        mo_series = d1_monthly
+                if not mo_series:
+                    raise RuntimeError(f"Empty history for {sym}")
+
+                d5_df = tk.history(period="5d", auto_adjust=False)
+                if d5_df is not None and not d5_df.empty and not d5_df.dropna(subset=["Close"]).empty:
+                    valid_d5 = d5_df.dropna(subset=["Close"])
+                    latest_close = round(float(valid_d5.iloc[-1]["Close"]), 4)
+                    as_of_str = valid_d5.index[-1].strftime("%Y-%m-%d")
+                else:
+                    last_ym = sorted(mo_series.keys())[-1]
+                    latest_close = round(mo_series[last_ym][0], 4)
+                    as_of_str = last_ym
+
+                return sym, mo_series, latest_close, as_of_str
+            except Exception as exc:
+                last_err = exc
+                time.sleep(0.6 * (attempt + 1))
+    raise RuntimeError(f"無法從 finance.yahoo.com 取得 {candidate_tickers}: {last_err}")
+
+
 def fetch_live_yahoo_data():
     """透過 yfinance 從 finance.yahoo.com 下載 15 檔標的 + USDTWD=X 歷史月資料與最新報價"""
     try:
@@ -361,22 +396,9 @@ def fetch_live_yahoo_data():
 
     os.makedirs(DATA_DIR, exist_ok=True)
 
-    # 1. 抓取 USDTWD=X 歷史月匯率與最新即期匯率
-    fx_tk = yf.Ticker("USDTWD=X")
-    fx_mo_df = fx_tk.history(start="2021-01-01", interval="1mo", auto_adjust=False)
-    fx_5d_df = fx_tk.history(period="5d", auto_adjust=False)
-    fx_monthly = _extract_monthly_series(fx_mo_df)
-    if not fx_monthly:
-        raise RuntimeError("無法從 finance.yahoo.com 取得 USDTWD=X 歷史匯率")
-
-    if fx_5d_df is not None and not fx_5d_df.empty:
-        last_fx_row = fx_5d_df.dropna(subset=["Close"]).iloc[-1]
-        latest_fx = round(float(last_fx_row["Close"]), 4)
-        fx_as_of = fx_5d_df.dropna(subset=["Close"]).index[-1].strftime("%Y-%m-%d")
-    else:
-        last_ym = sorted(fx_monthly.keys())[-1]
-        latest_fx = fx_monthly[last_ym][0]
-        fx_as_of = last_ym
+    # 1. 抓取 TWD=X / USDTWD=X 歷史月匯率與最新即期匯率
+    fx_sym, fx_monthly, latest_fx, fx_as_of = _fetch_ticker_history(yf, ["TWD=X", "USDTWD=X"])
+    latest_fx = round(latest_fx, 4)
 
     fx_dates = sorted(fx_monthly.keys())
     with open(USDTWD_CSV_PATH, "w", newline="", encoding="utf-8") as f:
@@ -389,25 +411,12 @@ def fetch_live_yahoo_data():
     yahoo_rows = []
     quotes_rows = []
     latest_quotes = {}
-    all_dates_set = set(fx_dates)
 
     for a in ASSET_META:
         t = a["ticker"]
-        tk = yf.Ticker(t)
-        mo_df = tk.history(start="2021-01-01", interval="1mo", auto_adjust=False)
-        d5_df = tk.history(period="5d", auto_adjust=False)
-        mo_series = _extract_monthly_series(mo_df)
-        if not mo_series:
-            raise RuntimeError(f"無法從 finance.yahoo.com 取得 {t} 歷史股價")
-
-        if d5_df is not None and not d5_df.empty and not d5_df.dropna(subset=["Close"]).empty:
-            valid_d5 = d5_df.dropna(subset=["Close"])
-            latest_close = round(float(valid_d5.iloc[-1]["Close"]), 2)
-            as_of_str = valid_d5.index[-1].strftime("%Y-%m-%d")
-        else:
-            last_ym = sorted(mo_series.keys())[-1]
-            latest_close = round(mo_series[last_ym][0], 2)
-            as_of_str = last_ym
+        candidates = [a["yahooTicker"], t] if "yahooTicker" in a and a["yahooTicker"] != t else [t]
+        used_sym, mo_series, latest_close, as_of_str = _fetch_ticker_history(yf, candidates)
+        latest_close = round(latest_close, 2)
 
         close_twd = round(latest_close * latest_fx, 2) if a["currency"] == "USD" else latest_close
         latest_quotes[t] = {
@@ -424,11 +433,10 @@ def fetch_live_yahoo_data():
             f"{latest_fx:.4f}",
             f"{close_twd:.2f}",
             as_of_str,
-            f"https://finance.yahoo.com/quote/{t}/",
+            f"https://finance.yahoo.com/quote/{used_sym}/",
         ])
 
         for d, (c_val, adj_val) in sorted(mo_series.items()):
-            all_dates_set.add(d)
             yahoo_rows.append((d, t, a["currency"], f"{c_val:.4f}", f"{adj_val:.4f}"))
 
         time.sleep(0.25)
@@ -445,7 +453,7 @@ def fetch_live_yahoo_data():
         w.writerows(quotes_rows)
 
     build_raw_csv_from_yahoo(YAHOO_MONTHLY_CSV_PATH, RAW_CSV_PATH)
-    return latest_quotes, latest_fx, fx_as_of, "finance.yahoo.com monthly history (Adj Close) + USDTWD=X"
+    return latest_quotes, latest_fx, fx_as_of, f"finance.yahoo.com monthly history (Adj Close) + {fx_sym}"
 
 
 def generate_offline_fallback_if_missing(raw_csv_path, fx_csv_path, force=False):
@@ -796,7 +804,11 @@ def main():
     market_source = None
 
     if args.fetch_live:
-        latest_quotes, latest_fx, as_of_date, market_source = fetch_live_yahoo_data()
+        try:
+            latest_quotes, latest_fx, as_of_date, market_source = fetch_live_yahoo_data()
+        except Exception as exc:
+            print(f"::error::fetch_live_yahoo_data failed: {exc}", flush=True)
+            raise
     elif os.path.exists(YAHOO_MONTHLY_CSV_PATH) and not args.regenerate:
         build_raw_csv_from_yahoo(YAHOO_MONTHLY_CSV_PATH, args.input)
         market_source = "finance.yahoo.com monthly history (Adj Close) + USDTWD=X"
