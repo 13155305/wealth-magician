@@ -1,0 +1,17 @@
+ticker,name,currency,close_price,as_of_date,high_52w,low_52w,dividend_yield_ttm,return_1y,return_5y,expected_annual_return,annual_volatility,note
+2330.TW,台積電,TWD,2120.00,2026-12-24,2475.00,1385.00,1.80%,38.59%,242.82%,0.248,0.295,10Y full-cycle total-return CAGR shrinkage
+NVDA,輝達 NVIDIA,USD,135.62,2026-12-23,243.37,118.25,0.03%,-27.28%,357.56%,0.316,0.485,Split-adjusted (2024/06 10-for-1 split); 20Y CAGR 31.61%
+0056.TW,元大高股息,TWD,44.32,2026-12-23,46.80,33.95,11.14%,34.80%,83.14%,0.125,0.185,Total return incl. cash dividends
+00878.TW,國泰永續高股息,TWD,27.45,2026-12-23,28.60,21.20,12.17%,42.55%,95.30%,0.128,0.172,Total return incl. cash dividends
+0050.TW,元大台灣50,TWD,87.05,2026-12-23,107.80,58.40,1.84%,39.17%,160.95%,0.168,0.234,Split-adjusted (2025/06 4-for-1 split)
+SPY,S&P 500 指數 ETF,USD,729.48,2026-12-23,781.62,629.28,1.09%,9.65%,55.01%,0.115,0.172,Long-term S&P 500 total-return CAGR
+QQQ,那斯達克100 ETF,USD,667.38,2026-12-23,762.86,555.60,0.52%,9.15%,68.23%,0.156,0.238,Long-term Nasdaq-100 total-return CAGR
+AAPL,蘋果 Apple,USD,342.43,2026-12-23,360.83,243.42,0.31%,25.73%,94.25%,0.165,0.258,Split-adjusted total-return CAGR
+MSFT,微軟 Microsoft,USD,458.91,2026-12-23,559.15,349.20,0.81%,-5.11%,37.73%,0.166,0.245,20Y empirical CAGR 16.60%
+2454.TW,聯發科,TWD,3515.00,2026-12-24,5285.00,1350.00,2.60%,152.51%,239.05%,0.225,0.355,Full-cycle shrinkage-adjusted total return
+2881.TW,富邦金,TWD,124.50,2026-12-24,150.00,94.20,3.85%,27.93%,116.13%,0.122,0.205,Full-cycle dividend-adjusted total return
+TLT,美國20年公債 ETF,USD,79.89,2026-12-23,90.86,76.43,4.88%,-4.42%,-46.04%,0.0488,0.152,Forward return anchored to current TTM YTM (4.88%)
+IEF,美國7-10年公債 ETF,USD,90.75,2026-12-23,98.04,88.64,4.14%,-1.82%,-20.81%,0.0414,0.078,Forward return anchored to current TTM YTM (4.14%)
+00679B.TW,元大美債20年,TWD,26.27,2026-12-23,29.85,25.10,4.26%,0.44%,-23.48%,0.0426,0.132,Forward return anchored to current 12M yield (4.26%)
+GLD,黃金現貨 ETF,USD,331.31,2026-12-23,509.70,313.96,0.00%,-16.40%,96.08%,0.119,0.162,10Y CAGR 11.87%
+USDTWD=X,美元兌新台幣匯率,TWD,33.04,2026-12-24,33.25,31.10,0.00%,4.20%,19.20%,0.000,0.045,Central Bank of Taiwan Dec 24 2026 close 33.043

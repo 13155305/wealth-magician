@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ASSETS, ASSET_MAP, PRESET_RECIPES, DEFAULT_RISK_FREE_RATE, PIPELINE_AUDIT } from '../js/assets-data.js';
+import { ASSETS, ASSET_MAP, PRESET_RECIPES, DEFAULT_RISK_FREE_RATE, PIPELINE_AUDIT, USD_TWD_RATE } from '../js/assets-data.js';
 import {
   normalizeWeights,
   buildCorrelationMatrix,
@@ -27,6 +27,11 @@ import {
 
 test('Empirical dataset & Python ETL audit are loaded and positive-definite', () => {
   assert.equal(ASSETS.length, 15);
+  assert.equal(USD_TWD_RATE, 33.04);
+  assert.equal(ASSET_MAP['2330.TW'].price, 2120);
+  assert.equal(ASSET_MAP['NVDA'].price, 135.62);
+  assert.equal(ASSET_MAP['0050.TW'].price, 87.05);
+  assert.equal(ASSET_MAP['TLT'].price, 79.89);
   assert.ok(PIPELINE_AUDIT.dedupRemoved >= 1);
   assert.ok(PIPELINE_AUDIT.missingFilled >= 1);
   assert.ok(PIPELINE_AUDIT.outliersWinsorized >= 1);
