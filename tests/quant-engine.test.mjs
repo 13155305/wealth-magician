@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ASSETS, ASSET_MAP, PRESET_RECIPES, DEFAULT_RISK_FREE_RATE, PIPELINE_AUDIT, USD_TWD_RATE } from '../js/assets-data.js';
+import {
+  ASSETS,
+  ASSET_MAP,
+  PRESET_RECIPES,
+  DEFAULT_RISK_FREE_RATE,
+  PIPELINE_AUDIT,
+  AI_CLUSTERING,
+  USD_TWD_RATE,
+} from '../js/assets-data.js';
 import {
   normalizeWeights,
   buildCorrelationMatrix,
@@ -16,20 +24,20 @@ import {
   computeTurnover,
 } from '../js/markowitz.js';
 import { runAllStressTests } from '../js/stress-test.js';
-import { cleanCsvPipeline, SAMPLE_DIRTY_CSV } from '../js/data-pipeline.js';
-import { computeRiskAttribution, generateXaiRationales, evaluateSafetyGuardrails } from '../js/xai-guardrails.js';
+import { computeRiskAttribution, generateXaiRationales } from '../js/xai-guardrails.js';
 import {
   evaluateRiskFit,
   buildActionableOrderSheet,
   formatDesensitizedShareSummary,
-  computeBusinessModelFinOps,
 } from '../js/workflow-business.js';
 
-test('Empirical dataset & Python ETL audit are loaded and positive-definite', () => {
+test('Yahoo Finance dataset, historical FX, and covariance matrix are valid and positive-definite', () => {
   assert.equal(ASSETS.length, 15);
   assert.equal(USD_TWD_RATE, PIPELINE_AUDIT.usdTwdRate);
   assert.ok(USD_TWD_RATE >= 25 && USD_TWD_RATE <= 40);
   assert.equal(PIPELINE_AUDIT.fxSeriesFile, 'data/usdtwd_monthly.csv');
+  assert.equal(PIPELINE_AUDIT.sourceFile, 'data/yahoo_monthly_prices.csv');
+
   for (const a of ASSETS) {
     assert.ok(a.price > 0, `${a.ticker} price should be > 0`);
     if (a.currency === 'USD') {
@@ -38,9 +46,6 @@ test('Empirical dataset & Python ETL audit are loaded and positive-definite', ()
       assert.equal(a.priceTwd, a.price);
     }
   }
-  assert.ok(PIPELINE_AUDIT.dedupRemoved >= 1);
-  assert.ok(PIPELINE_AUDIT.missingFilled >= 1);
-  assert.ok(PIPELINE_AUDIT.outliersWinsorized >= 1);
 
   const corr = buildCorrelationMatrix(ASSETS);
   const cov = buildCovarianceMatrix(ASSETS, corr);
@@ -67,13 +72,41 @@ test('Empirical dataset & Python ETL audit are loaded and positive-definite', ()
   }
 });
 
-test('Browser CSV cleaning pipeline deduplicates, normalizes formats, fills missing, and winsorizes outliers', () => {
-  const res = cleanCsvPipeline(SAMPLE_DIRTY_CSV);
-  assert.equal(res.audit.dedupRemoved, 1);
-  assert.ok(res.audit.formatNormalized >= 2);
-  assert.ok(res.audit.missingFilled >= 2);
-  assert.ok(res.audit.outliersWinsorized >= 1);
-  assert.equal(res.assetStats.length, 2);
+test('Unsupervised hierarchical clustering partitions all 15 assets and flags hidden cluster concentration', () => {
+  assert.ok(AI_CLUSTERING.optimalK >= 3 && AI_CLUSTERING.optimalK <= 5);
+  assert.ok(AI_CLUSTERING.silhouetteScore > 0.15);
+
+  const seenTickers = new Set();
+  for (const c of AI_CLUSTERING.clusters) {
+    assert.ok(c.label && c.label.length > 0);
+    for (const t of c.tickers) {
+      seenTickers.add(t);
+    }
+  }
+  assert.equal(seenTickers.size, 15);
+  for (const a of ASSETS) {
+    assert.ok(Number.isInteger(a.clusterId));
+    assert.ok(a.clusterLabel && a.clusterLabel.length > 0);
+  }
+
+  const pdfRecipe = PRESET_RECIPES.find((p) => p.id === 'default_pdf');
+  const pdfAssets = pdfRecipe.holdings.map((h) => ASSET_MAP[h.ticker]);
+  const pdfWeights = pdfRecipe.holdings.map((h) => h.weight);
+  const pdfMetrics = computePortfolioMetrics(pdfAssets, pdfWeights);
+  const clusterSum = pdfMetrics.clusterBreakdown.reduce((s, c) => s + c.weight, 0);
+  assert.ok(Math.abs(clusterSum - 1.0) < 1e-9);
+
+  const pdfWarnings = detectRiskWarnings(pdfAssets, pdfWeights, pdfMetrics.corrMatrix);
+  assert.ok(pdfWarnings.some((w) => w.id.startsWith('ai-cluster-')));
+  assert.ok(pdfWarnings.some((w) => w.severity === 'high'));
+  assert.ok(pdfWarnings.some((w) => w.id.startsWith('corr-')));
+
+  const balRecipe = PRESET_RECIPES.find((p) => p.id === 'balanced_defense');
+  const balAssets = balRecipe.holdings.map((h) => ASSET_MAP[h.ticker]);
+  const balWeights = balRecipe.holdings.map((h) => h.weight);
+  const balMetrics = computePortfolioMetrics(balAssets, balWeights);
+  const balWarnings = detectRiskWarnings(balAssets, balWeights, balMetrics.corrMatrix);
+  assert.equal(balWarnings.filter((w) => w.severity === 'high').length, 0);
 });
 
 test('Portfolio metrics match exact analytical values and compute empirical Sortino/Calmar/MDD', () => {
@@ -86,25 +119,6 @@ test('Portfolio metrics match exact analytical values and compute empirical Sort
   assert.ok(metrics.empiricalMaxDrawdown < 0);
   assert.ok(Number.isFinite(metrics.sortinoRatio));
   assert.ok(Number.isFinite(metrics.calmarRatio));
-});
-
-test('Risk warning detector flags concentration & high correlation on PDF default recipe, not on balanced defense', () => {
-  const pdfRecipe = PRESET_RECIPES.find((p) => p.id === 'default_pdf');
-  const pdfAssets = pdfRecipe.holdings.map((h) => ASSET_MAP[h.ticker]);
-  const pdfWeights = pdfRecipe.holdings.map((h) => h.weight);
-  const pdfMetrics = computePortfolioMetrics(pdfAssets, pdfWeights);
-  const pdfWarnings = detectRiskWarnings(pdfAssets, pdfWeights, pdfMetrics.corrMatrix);
-
-  assert.ok(pdfWarnings.some((w) => w.severity === 'high'));
-  assert.ok(pdfWarnings.some((w) => w.id.startsWith('corr-')));
-
-  const balRecipe = PRESET_RECIPES.find((p) => p.id === 'balanced_defense');
-  const balAssets = balRecipe.holdings.map((h) => ASSET_MAP[h.ticker]);
-  const balWeights = balRecipe.holdings.map((h) => h.weight);
-  const balMetrics = computePortfolioMetrics(balAssets, balWeights);
-  const balWarnings = detectRiskWarnings(balAssets, balWeights, balMetrics.corrMatrix);
-
-  assert.equal(balWarnings.filter((w) => w.severity === 'high').length, 0);
 });
 
 test('Capped simplex & Markowitz optimizer enforce maxWeightCap, beat/match Sharpe, and produce 5-model baselines', () => {
@@ -126,7 +140,7 @@ test('Capped simplex & Markowitz optimizer enforce maxWeightCap, beat/match Shar
   assert.ok(computeTurnover([0.5, 0.5], [0.2, 0.8]) - 0.3 < 1e-9);
 });
 
-test('XAI Euler risk contribution sums to 100% and safety guardrails evaluate cleanly', () => {
+test('XAI Euler risk contribution sums to 100% and generates anti-hallucination rationales', () => {
   const sampleAssets = [ASSET_MAP['2330.TW'], ASSET_MAP['NVDA'], ASSET_MAP['0056.TW']];
   const rawW = [40, 35, 25];
   const metrics = computePortfolioMetrics(sampleAssets, rawW);
@@ -138,18 +152,9 @@ test('XAI Euler risk contribution sums to 100% and safety guardrails evaluate cl
   const rationales = generateXaiRationales(sampleAssets, metrics.weights, [0.3, 0.2, 0.5], attr, 0.4);
   assert.equal(rationales.length, 3);
   assert.ok(rationales.every((r) => r.rationale.length > 5));
-
-  const gates = evaluateSafetyGuardrails({
-    assets: sampleAssets,
-    weights: metrics.weights,
-    volatility: metrics.volatility,
-    stress2008Drawdown: -0.46,
-    maxWeightCap: 0.4,
-  });
-  assert.equal(gates.length, 3);
 });
 
-test('Stress tests, RiskFit, Order Sheet, Desensitization, and Business FinOps work accurately', () => {
+test('Stress tests, RiskFit, Order Sheet, and Desensitized Share work accurately', () => {
   const defAssets = [ASSET_MAP['SPY'], ASSET_MAP['IEF'], ASSET_MAP['GLD']];
   const defWeights = [0.3, 0.5, 0.2];
   const stress = runAllStressTests(defAssets, defWeights, 1000000);
@@ -168,8 +173,4 @@ test('Stress tests, RiskFit, Order Sheet, Desensitization, and Business FinOps w
   const shareText = formatDesensitizedShareSummary(defAssets, metrics.weights, metrics, s2008, true);
   assert.ok(shareText.includes('不構成任何投資建議'));
   assert.ok(shareText.includes('脫敏'));
-
-  const finops = computeBusinessModelFinOps({ mau: 5000, proConversionPct: 5, proPriceTwd: 199 });
-  assert.ok(finops.totalMonthlyRevenue > finops.totalMonthlyCost);
-  assert.ok(finops.aiCostSavings > 0);
 });

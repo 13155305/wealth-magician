@@ -5,6 +5,7 @@ export const USD_TWD_RATE = EMPIRICAL_DATASET.pipelineAudit.usdTwdRate;
 export const MARKET_DATA_AS_OF = EMPIRICAL_DATASET.pipelineAudit.asOfDate;
 
 export const PIPELINE_AUDIT = EMPIRICAL_DATASET.pipelineAudit;
+export const AI_CLUSTERING = EMPIRICAL_DATASET.aiClustering;
 export const RETURN_DATES = EMPIRICAL_DATASET.returnDates;
 export const ASSETS = EMPIRICAL_DATASET.assets;
 export const ASSET_MAP = Object.fromEntries(ASSETS.map((a) => [a.ticker, a]));

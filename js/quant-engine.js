@@ -162,11 +162,20 @@ export function computePortfolioMetrics(assets, rawWeights, riskFreeRate = DEFAU
 
   const sectorMap = new Map();
   const classMap = new Map();
+  const clusterMap = new Map();
   for (let i = 0; i < n; i++) {
     const s = assets[i].sector;
     const c = assets[i].assetClass;
     sectorMap.set(s, (sectorMap.get(s) || 0) + weights[i]);
     classMap.set(c, (classMap.get(c) || 0) + weights[i]);
+    const cid = assets[i].clusterId ?? 0;
+    const clbl = assets[i].clusterLabel || '一般連動群';
+    if (!clusterMap.has(cid)) {
+      clusterMap.set(cid, { id: cid, label: clbl, weight: 0, memberNames: [] });
+    }
+    const entry = clusterMap.get(cid);
+    entry.weight += weights[i];
+    entry.memberNames.push(assets[i].shortName);
   }
   const sectorBreakdown = [...sectorMap.entries()]
     .map(([name, weight]) => ({ name, weight }))
@@ -174,6 +183,7 @@ export function computePortfolioMetrics(assets, rawWeights, riskFreeRate = DEFAU
   const assetClassBreakdown = [...classMap.entries()]
     .map(([name, weight]) => ({ name, weight }))
     .sort((a, b) => b.weight - a.weight);
+  const clusterBreakdown = [...clusterMap.values()].sort((a, b) => b.weight - a.weight);
 
   let pairWeightSum = 0;
   let weightedCorrSum = 0;
@@ -198,13 +208,14 @@ export function computePortfolioMetrics(assets, rawWeights, riskFreeRate = DEFAU
     covMatrix,
     sectorBreakdown,
     assetClassBreakdown,
+    clusterBreakdown,
     avgPairwiseCorrelation,
     backtest,
   };
 }
 
 /**
- * 模組二核心：標的相關性分析與隱形風險警示
+ * 模組二核心：標的相關性分析、AI 無監督分群與隱形風險警示
  */
 export function detectRiskWarnings(assets, rawWeights, corrMatrix) {
   const n = assets.length;
@@ -213,10 +224,20 @@ export function detectRiskWarnings(assets, rawWeights, corrMatrix) {
   const warnings = [];
 
   const sectorTotals = new Map();
+  const clusterTotals = new Map();
   for (let i = 0; i < n; i++) {
     const s = assets[i].sector;
     sectorTotals.set(s, (sectorTotals.get(s) || 0) + weights[i]);
+    const cid = assets[i].clusterId ?? 0;
+    const clbl = assets[i].clusterLabel || '一般連動群';
+    if (!clusterTotals.has(cid)) {
+      clusterTotals.set(cid, { id: cid, label: clbl, weight: 0, memberNames: [] });
+    }
+    const cEntry = clusterTotals.get(cid);
+    cEntry.weight += weights[i];
+    cEntry.memberNames.push(assets[i].shortName);
   }
+
   for (const [sector, totalW] of sectorTotals.entries()) {
     if (totalW >= 0.6) {
       warnings.push({
@@ -233,6 +254,18 @@ export function detectRiskWarnings(assets, rawWeights, corrMatrix) {
         title: `產業比重偏高：${sector} (${Math.round(totalW * 100)}%)`,
         detail: `「${sector}」占比達 ${Math.round(totalW * 100)}%，已接近風險集中警戒線。`,
         suggestion: '可透過馬可維茲最佳化或加入跨產業標的進一步分散風險。',
+      });
+    }
+  }
+
+  for (const c of clusterTotals.values()) {
+    if (c.memberNames.length >= 2 && c.weight >= 0.6) {
+      warnings.push({
+        id: `ai-cluster-${c.id}`,
+        severity: c.weight >= 0.7 ? 'high' : 'medium',
+        title: `AI 分群偵測隱形集中：${c.label} (${Math.round(c.weight * 100)}%)`,
+        detail: `AI 無監督階層式分群依真實台幣月報酬分析，您持有的「${c.memberNames.join('、')}」屬於同一連動群組（合計佔比 ${Math.round(c.weight * 100)}%），市場震盪時容易同步波動。`,
+        suggestion: '建議搭配不同 AI 分群的資產（例如公債利率連動群或貴金屬避險群），達成跨群組實質分散。',
       });
     }
   }

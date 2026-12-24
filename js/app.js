@@ -371,6 +371,13 @@ function renderModule2(assets, metrics, warnings) {
       return `<div class="sector-bar-item"><div class="sector-bar-label"><span>${s.name}</span><span>${fmtPct(s.weight)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${Math.round(s.weight * 100)}%;background:${color}"></div></div></div>`;
     })
     .join('');
+
+  $('cluster-bars-wrap').innerHTML = (metrics.clusterBreakdown || [])
+    .map((c, idx) => {
+      const color = c.weight >= 0.7 ? '#dc2626' : c.weight >= 0.6 ? '#d97706' : PALETTE[idx % PALETTE.length];
+      return `<div class="sector-bar-item"><div class="sector-bar-label"><span>${c.label} (${c.memberNames.join('、')})</span><span>${fmtPct(c.weight)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${Math.round(c.weight * 100)}%;background:${color}"></div></div></div>`;
+    })
+    .join('');
 }
 
 function renderModule3(assets, metrics, analysis) {

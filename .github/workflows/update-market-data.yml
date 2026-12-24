@@ -41,7 +41,7 @@ jobs:
           if [ -n "$(git status --porcelain data/ js/empirical-dataset.js)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add data/ js/empirical-dataset.js
+            git add data/yahoo_monthly_prices.csv data/usdtwd_monthly.csv data/yahoo_finance_quotes.csv js/empirical-dataset.js
             git commit -m "Sync live finance.yahoo.com monthly data and USD/TWD FX"
             git push origin initial-mvp
           else

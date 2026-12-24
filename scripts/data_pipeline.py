@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-理財魔術師 (Wealth Magician) — 自動化資料清洗與量化特徵工程管道
-支援從本地 CSV 或線上 Yahoo Finance (`yfinance --fetch-live`) 讀取原始股價與 USDTWD=X 歷史匯率，執行：
-1. 去重 (Deduplication)
-2. 格式與髒字串清洗 (Format Normalization)
-3. 跨市場缺值對數線性插值 (Calendar Alignment & Log-Linear Interpolation)
-4. 歷史匯率換算 (USD 資產依各月當期 USDTWD=X 匯率換算為 TWD 後計算報酬與共變異數)
-5. 極端值縮尾處理 (Winsorization at 2.5% / 97.5% quantiles)
-6. Ledoit-Wolf 共變異數收縮估計 (Shrinkage Covariance, delta = 0.20)
+理財魔術師 (Wealth Magician) — 市場資料管道與無監督機器學習分群引擎
+支援從本地 Yahoo Finance CSV 或線上 (`yfinance --fetch-live`) 讀取真實月資料與 TWD=X 歷史匯率，執行：
+1. 去重與格式清理 (Deduplication & Format Parsing)
+2. 跨市場缺值對數線性插值 (Log-Linear Interpolation)
+3. 歷史匯率換算 (USD 資產依各月當期 TWD=X 匯率換算為 TWD)
+4. 極端值縮尾處理 (Winsorization at 2.5% / 97.5% quantiles)
+5. Ledoit-Wolf 共變異數收縮估計 (Shrinkage Covariance, delta = 0.20)
+6. 無監督階層式分群 (Agglomerative Hierarchical Clustering + Silhouette Score 最佳分群數選擇)
 """
 
 import argparse
@@ -15,277 +15,34 @@ import csv
 import json
 import math
 import os
-import random
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 JS_DIR = os.path.join(BASE_DIR, "js")
-RAW_CSV_PATH = os.path.join(DATA_DIR, "raw_historical_prices.csv")
 YAHOO_MONTHLY_CSV_PATH = os.path.join(DATA_DIR, "yahoo_monthly_prices.csv")
 USDTWD_CSV_PATH = os.path.join(DATA_DIR, "usdtwd_monthly.csv")
 QUOTES_CSV_PATH = os.path.join(DATA_DIR, "yahoo_finance_quotes.csv")
-CLEAN_JSON_PATH = os.path.join(DATA_DIR, "cleaned_market_dataset.json")
 EMPIRICAL_JS_PATH = os.path.join(JS_DIR, "empirical-dataset.js")
 
-DEFAULT_USD_TWD_RATE = 33.04
-DEFAULT_AS_OF_DATE = "2026-12-24"
-
-USDTWD_ANCHORS = {
-    "2021-01": 28.00,
-    "2021-12": 27.68,
-    "2022-10": 32.21,
-    "2023-12": 30.71,
-    "2024-12": 32.78,
-    "2025-12": 31.95,
-    "2026-09": 32.65,
-    "2026-12": 33.04,
-}
-
 ASSET_META = [
-    {
-        "ticker": "2330.TW",
-        "name": "台積電",
-        "shortName": "台積電",
-        "sector": "半導體",
-        "assetClass": "台股",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 2120.00,
-        "expectedReturn": 0.248,
-        "vol": 0.295,
-        "dividendYield": 0.0180,
-        "factors": [0.58, 0.65, 0.30, -0.08, 0.04],
-        "stressShocks": {"crisis2008": -0.44, "covid2020": -0.25, "rateHike2022": -0.34},
-        "anchors": {"2021-01": 591.0, "2021-12": 606.0, "2022-10": 386.0, "2023-12": 582.0, "2024-12": 1075.0, "2025-12": 1490.0, "2026-09": 2475.0, "2026-12": 2120.00},
-    },
-    {
-        "ticker": "NVDA",
-        "name": "輝達 NVIDIA",
-        "shortName": "輝達",
-        "sector": "半導體",
-        "assetClass": "美股",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 135.62,
-        "expectedReturn": 0.316,
-        "vol": 0.485,
-        "dividendYield": 0.0003,
-        "factors": [0.60, 0.70, 0.05, -0.10, 0.03],
-        "stressShocks": {"crisis2008": -0.62, "covid2020": -0.32, "rateHike2022": -0.50},
-        "anchors": {"2021-01": 12.99, "2021-12": 29.68, "2022-10": 11.23, "2023-12": 49.52, "2024-12": 134.25, "2025-12": 186.50, "2026-09": 239.24, "2026-12": 135.62},
-    },
-    {
-        "ticker": "0056.TW",
-        "name": "元大高股息",
-        "shortName": "元大高股息",
-        "sector": "高股息綜合",
-        "assetClass": "台股ETF",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 44.32,
-        "expectedReturn": 0.125,
-        "vol": 0.185,
-        "dividendYield": 0.1114,
-        "factors": [0.42, 0.12, 0.68, -0.05, 0.05],
-        "stressShocks": {"crisis2008": -0.36, "covid2020": -0.22, "rateHike2022": -0.16},
-        "anchors": {"2021-01": 30.15, "2021-12": 33.20, "2022-10": 23.80, "2023-12": 37.40, "2024-12": 36.68, "2025-12": 36.11, "2026-09": 45.90, "2026-12": 44.32},
-    },
-    {
-        "ticker": "00878.TW",
-        "name": "國泰永續高股息",
-        "shortName": "國泰高股息",
-        "sector": "高股息綜合",
-        "assetClass": "台股ETF",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 27.45,
-        "expectedReturn": 0.128,
-        "vol": 0.172,
-        "dividendYield": 0.1217,
-        "factors": [0.40, 0.14, 0.66, -0.04, 0.06],
-        "stressShocks": {"crisis2008": -0.34, "covid2020": -0.20, "rateHike2022": -0.14},
-        "anchors": {"2021-01": 16.95, "2021-12": 19.25, "2022-10": 15.40, "2023-12": 21.80, "2024-12": 22.18, "2025-12": 21.85, "2026-09": 28.10, "2026-12": 27.45},
-    },
-    {
-        "ticker": "0050.TW",
-        "name": "元大台灣50",
-        "shortName": "台灣50",
-        "sector": "台股大盤",
-        "assetClass": "台股ETF",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 87.05,
-        "expectedReturn": 0.168,
-        "vol": 0.234,
-        "dividendYield": 0.0184,
-        "factors": [0.55, 0.40, 0.58, -0.06, 0.04],
-        "stressShocks": {"crisis2008": -0.45, "covid2020": -0.26, "rateHike2022": -0.26},
-        "anchors": {"2021-01": 33.10, "2021-12": 36.38, "2022-10": 24.15, "2023-12": 33.85, "2024-12": 49.10, "2025-12": 61.90, "2026-09": 107.80, "2026-12": 87.05},
-    },
-    {
-        "ticker": "SPY",
-        "name": "S&P 500 指數 ETF",
-        "shortName": "S&P 500",
-        "sector": "美股大盤",
-        "assetClass": "美股ETF",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 729.48,
-        "expectedReturn": 0.115,
-        "vol": 0.172,
-        "dividendYield": 0.0109,
-        "factors": [0.84, 0.28, 0.06, -0.12, 0.05],
-        "stressShocks": {"crisis2008": -0.50, "covid2020": -0.34, "rateHike2022": -0.25},
-        "anchors": {"2021-01": 370.07, "2021-12": 470.60, "2022-10": 357.18, "2023-12": 475.31, "2024-12": 586.08, "2025-12": 681.95, "2026-09": 781.62, "2026-12": 729.48},
-    },
-    {
-        "ticker": "QQQ",
-        "name": "那斯達克100 ETF",
-        "shortName": "那斯達克100",
-        "sector": "科技股",
-        "assetClass": "美股ETF",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 667.38,
-        "expectedReturn": 0.156,
-        "vol": 0.238,
-        "dividendYield": 0.0052,
-        "factors": [0.74, 0.55, 0.04, -0.14, 0.04],
-        "stressShocks": {"crisis2008": -0.52, "covid2020": -0.29, "rateHike2022": -0.33},
-        "anchors": {"2021-01": 314.56, "2021-12": 396.71, "2022-10": 266.28, "2023-12": 409.52, "2024-12": 511.23, "2025-12": 614.30, "2026-09": 762.86, "2026-12": 667.38},
-    },
-    {
-        "ticker": "AAPL",
-        "name": "蘋果 Apple",
-        "shortName": "蘋果",
-        "sector": "科技股",
-        "assetClass": "美股",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 342.43,
-        "expectedReturn": 0.165,
-        "vol": 0.258,
-        "dividendYield": 0.0031,
-        "factors": [0.68, 0.50, 0.04, -0.10, 0.05],
-        "stressShocks": {"crisis2008": -0.54, "covid2020": -0.31, "rateHike2022": -0.28},
-        "anchors": {"2021-01": 131.96, "2021-12": 176.28, "2022-10": 135.45, "2023-12": 192.53, "2024-12": 250.42, "2025-12": 271.86, "2026-09": 355.10, "2026-12": 342.43},
-    },
-    {
-        "ticker": "MSFT",
-        "name": "微軟 Microsoft",
-        "shortName": "微軟",
-        "sector": "科技股",
-        "assetClass": "美股",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 458.91,
-        "expectedReturn": 0.166,
-        "vol": 0.245,
-        "dividendYield": 0.0081,
-        "factors": [0.70, 0.52, 0.04, -0.11, 0.04],
-        "stressShocks": {"crisis2008": -0.45, "covid2020": -0.28, "rateHike2022": -0.29},
-        "anchors": {"2021-01": 231.96, "2021-12": 333.20, "2022-10": 225.41, "2023-12": 376.04, "2024-12": 421.50, "2025-12": 483.62, "2026-09": 552.40, "2026-12": 458.91},
-    },
-    {
-        "ticker": "2454.TW",
-        "name": "聯發科",
-        "shortName": "聯發科",
-        "sector": "半導體",
-        "assetClass": "台股",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 3515.00,
-        "expectedReturn": 0.225,
-        "vol": 0.355,
-        "dividendYield": 0.0260,
-        "factors": [0.52, 0.60, 0.34, -0.07, 0.03],
-        "stressShocks": {"crisis2008": -0.52, "covid2020": -0.29, "rateHike2022": -0.40},
-        "anchors": {"2021-01": 871.0, "2021-12": 1095.0, "2022-10": 551.0, "2023-12": 990.0, "2024-12": 1415.0, "2025-12": 1390.0, "2026-09": 5285.0, "2026-12": 3515.00},
-    },
-    {
-        "ticker": "2881.TW",
-        "name": "富邦金",
-        "shortName": "富邦金",
-        "sector": "金融",
-        "assetClass": "台股",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 124.50,
-        "expectedReturn": 0.122,
-        "vol": 0.205,
-        "dividendYield": 0.0385,
-        "factors": [0.46, 0.06, 0.64, -0.02, 0.04],
-        "stressShocks": {"crisis2008": -0.56, "covid2020": -0.26, "rateHike2022": -0.22},
-        "anchors": {"2021-01": 47.60, "2021-12": 74.80, "2022-10": 49.50, "2023-12": 63.50, "2024-12": 90.30, "2025-12": 98.10, "2026-09": 150.00, "2026-12": 124.50},
-    },
-    {
-        "ticker": "TLT",
-        "name": "美國20年公債 ETF",
-        "shortName": "美債20年",
-        "sector": "政府公債",
-        "assetClass": "債券ETF",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 79.89,
-        "expectedReturn": 0.0488,
-        "vol": 0.152,
-        "dividendYield": 0.0488,
-        "factors": [-0.24, -0.10, -0.05, 0.86, 0.16],
-        "stressShocks": {"crisis2008": 0.22, "covid2020": 0.16, "rateHike2022": -0.31},
-        "anchors": {"2021-01": 152.10, "2021-12": 148.05, "2022-10": 95.20, "2023-12": 98.88, "2024-12": 87.33, "2025-12": 87.16, "2026-09": 84.50, "2026-12": 79.89},
-    },
-    {
-        "ticker": "IEF",
-        "name": "美國7-10年公債 ETF",
-        "shortName": "美債7-10年",
-        "sector": "政府公債",
-        "assetClass": "債券ETF",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 90.75,
-        "expectedReturn": 0.0414,
-        "vol": 0.078,
-        "dividendYield": 0.0414,
-        "factors": [-0.26, -0.10, -0.05, 0.84, 0.15],
-        "stressShocks": {"crisis2008": 0.15, "covid2020": 0.10, "rateHike2022": -0.15},
-        "anchors": {"2021-01": 118.40, "2021-12": 114.60, "2022-10": 93.50, "2023-12": 96.39, "2024-12": 92.65, "2025-12": 96.16, "2026-09": 93.80, "2026-12": 90.75},
-    },
-    {
-        "ticker": "00679B.TW",
-        "yahooTicker": "00679B.TWO",
-        "name": "元大美債20年",
-        "shortName": "元大美債",
-        "sector": "政府公債",
-        "assetClass": "債券ETF",
-        "currency": "TWD",
-        "lotSize": 1000,
-        "closePrice": 26.27,
-        "expectedReturn": 0.0426,
-        "vol": 0.132,
-        "dividendYield": 0.0426,
-        "factors": [-0.22, -0.09, -0.04, 0.85, 0.15],
-        "stressShocks": {"crisis2008": 0.20, "covid2020": 0.14, "rateHike2022": -0.27},
-        "anchors": {"2021-01": 41.20, "2021-12": 39.80, "2022-10": 29.10, "2023-12": 30.85, "2024-12": 28.40, "2025-12": 27.32, "2026-09": 27.80, "2026-12": 26.27},
-    },
-    {
-        "ticker": "GLD",
-        "name": "黃金現貨 ETF",
-        "shortName": "黃金 ETF",
-        "sector": "貴金屬避險",
-        "assetClass": "商品ETF",
-        "currency": "USD",
-        "lotSize": 1,
-        "closePrice": 331.31,
-        "expectedReturn": 0.119,
-        "vol": 0.162,
-        "dividendYield": 0.0000,
-        "factors": [0.06, 0.02, 0.04, 0.22, 0.88],
-        "stressShocks": {"crisis2008": 0.08, "covid2020": 0.12, "rateHike2022": -0.03},
-        "anchors": {"2021-01": 172.61, "2021-12": 168.96, "2022-10": 151.90, "2023-12": 191.17, "2024-12": 242.10, "2025-12": 396.30, "2026-09": 415.00, "2026-12": 331.31},
-    },
+    {"ticker": "2330.TW", "name": "台積電", "shortName": "台積電", "sector": "半導體", "assetClass": "台股", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.248, "vol": 0.295, "dividendYield": 0.0180, "factors": [0.58, 0.65, 0.30, -0.08, 0.04], "stressShocks": {"crisis2008": -0.44, "covid2020": -0.25, "rateHike2022": -0.34}},
+    {"ticker": "NVDA", "name": "輝達 NVIDIA", "shortName": "輝達", "sector": "半導體", "assetClass": "美股", "currency": "USD", "lotSize": 1, "expectedReturn": 0.316, "vol": 0.485, "dividendYield": 0.0003, "factors": [0.60, 0.70, 0.05, -0.10, 0.03], "stressShocks": {"crisis2008": -0.62, "covid2020": -0.32, "rateHike2022": -0.50}},
+    {"ticker": "0056.TW", "name": "元大高股息", "shortName": "元大高股息", "sector": "高股息綜合", "assetClass": "台股ETF", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.125, "vol": 0.185, "dividendYield": 0.1114, "factors": [0.42, 0.12, 0.68, -0.05, 0.05], "stressShocks": {"crisis2008": -0.36, "covid2020": -0.22, "rateHike2022": -0.16}},
+    {"ticker": "00878.TW", "name": "國泰永續高股息", "shortName": "國泰高股息", "sector": "高股息綜合", "assetClass": "台股ETF", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.128, "vol": 0.172, "dividendYield": 0.1217, "factors": [0.40, 0.14, 0.66, -0.04, 0.06], "stressShocks": {"crisis2008": -0.34, "covid2020": -0.20, "rateHike2022": -0.14}},
+    {"ticker": "0050.TW", "name": "元大台灣50", "shortName": "台灣50", "sector": "台股大盤", "assetClass": "台股ETF", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.168, "vol": 0.234, "dividendYield": 0.0184, "factors": [0.55, 0.40, 0.58, -0.06, 0.04], "stressShocks": {"crisis2008": -0.45, "covid2020": -0.26, "rateHike2022": -0.26}},
+    {"ticker": "SPY", "name": "S&P 500 指數 ETF", "shortName": "S&P 500", "sector": "美股大盤", "assetClass": "美股ETF", "currency": "USD", "lotSize": 1, "expectedReturn": 0.115, "vol": 0.172, "dividendYield": 0.0109, "factors": [0.84, 0.28, 0.06, -0.12, 0.05], "stressShocks": {"crisis2008": -0.50, "covid2020": -0.34, "rateHike2022": -0.25}},
+    {"ticker": "QQQ", "name": "那斯達克100 ETF", "shortName": "那斯達克100", "sector": "科技股", "assetClass": "美股ETF", "currency": "USD", "lotSize": 1, "expectedReturn": 0.156, "vol": 0.238, "dividendYield": 0.0052, "factors": [0.74, 0.55, 0.04, -0.14, 0.04], "stressShocks": {"crisis2008": -0.52, "covid2020": -0.29, "rateHike2022": -0.33}},
+    {"ticker": "AAPL", "name": "蘋果 Apple", "shortName": "蘋果", "sector": "科技股", "assetClass": "美股", "currency": "USD", "lotSize": 1, "expectedReturn": 0.165, "vol": 0.258, "dividendYield": 0.0031, "factors": [0.68, 0.50, 0.04, -0.10, 0.05], "stressShocks": {"crisis2008": -0.54, "covid2020": -0.31, "rateHike2022": -0.28}},
+    {"ticker": "MSFT", "name": "微軟 Microsoft", "shortName": "微軟", "sector": "科技股", "assetClass": "美股", "currency": "USD", "lotSize": 1, "expectedReturn": 0.166, "vol": 0.245, "dividendYield": 0.0081, "factors": [0.70, 0.52, 0.04, -0.11, 0.04], "stressShocks": {"crisis2008": -0.45, "covid2020": -0.28, "rateHike2022": -0.29}},
+    {"ticker": "2454.TW", "name": "聯發科", "shortName": "聯發科", "sector": "半導體", "assetClass": "台股", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.225, "vol": 0.355, "dividendYield": 0.0260, "factors": [0.52, 0.60, 0.34, -0.07, 0.03], "stressShocks": {"crisis2008": -0.52, "covid2020": -0.29, "rateHike2022": -0.40}},
+    {"ticker": "2881.TW", "name": "富邦金", "shortName": "富邦金", "sector": "金融", "assetClass": "台股", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.122, "vol": 0.205, "dividendYield": 0.0385, "factors": [0.46, 0.06, 0.64, -0.02, 0.04], "stressShocks": {"crisis2008": -0.56, "covid2020": -0.26, "rateHike2022": -0.22}},
+    {"ticker": "TLT", "name": "美國20年公債 ETF", "shortName": "美債20年", "sector": "政府公債", "assetClass": "債券ETF", "currency": "USD", "lotSize": 1, "expectedReturn": 0.0488, "vol": 0.152, "dividendYield": 0.0488, "factors": [-0.24, -0.10, -0.05, 0.86, 0.16], "stressShocks": {"crisis2008": 0.22, "covid2020": 0.16, "rateHike2022": -0.31}},
+    {"ticker": "IEF", "name": "美國7-10年公債 ETF", "shortName": "美債7-10年", "sector": "政府公債", "assetClass": "債券ETF", "currency": "USD", "lotSize": 1, "expectedReturn": 0.0414, "vol": 0.078, "dividendYield": 0.0414, "factors": [-0.26, -0.10, -0.05, 0.84, 0.15], "stressShocks": {"crisis2008": 0.15, "covid2020": 0.10, "rateHike2022": -0.15}},
+    {"ticker": "00679B.TW", "yahooTicker": "00679B.TWO", "name": "元大美債20年", "shortName": "元大美債", "sector": "政府公債", "assetClass": "債券ETF", "currency": "TWD", "lotSize": 1000, "expectedReturn": 0.0426, "vol": 0.132, "dividendYield": 0.0426, "factors": [-0.22, -0.09, -0.04, 0.85, 0.15], "stressShocks": {"crisis2008": 0.20, "covid2020": 0.14, "rateHike2022": -0.27}},
+    {"ticker": "GLD", "name": "黃金現貨 ETF", "shortName": "黃金 ETF", "sector": "貴金屬避險", "assetClass": "商品ETF", "currency": "USD", "lotSize": 1, "expectedReturn": 0.119, "vol": 0.162, "dividendYield": 0.0000, "factors": [0.06, 0.02, 0.04, 0.22, 0.88], "stressShocks": {"crisis2008": 0.08, "covid2020": 0.12, "rateHike2022": -0.03}},
 ]
 
 
@@ -308,49 +65,6 @@ def _extract_monthly_series(hist_df):
             a_f = c_f
         monthly[d_str] = (round(c_f, 4), round(a_f, 4))
     return monthly
-
-
-def _inject_etl_test_dirty_rows(rows_by_asset_month):
-    """
-    注入不破壞期初/期末真實價值的 ETL 清洗驗證案例：
-    - 2 筆精確重複列
-    - 1 筆髒格式字串（可還原為相同數值）
-    - 2 筆中間期數缺值（由對數線性插值補齊）
-    """
-    tickers = [a["ticker"] for a in ASSET_META]
-    dates = sorted({d for d, _, _, _ in rows_by_asset_month})
-    grid = {(d, t): (val, cur) for d, t, val, cur in rows_by_asset_month}
-    out = []
-    for a_idx, t in enumerate(tickers):
-        for m_idx, d in enumerate(dates):
-            val, cur = grid.get((d, t), ("", "TWD"))
-            val_str = f"{float(val):.4f}" if val != "" else ""
-            if a_idx == 1 and m_idx == 18 and val_str:
-                val_str = f" ${float(val):,.4f} "
-            elif a_idx == 4 and m_idx == 25:
-                val_str = "NaN"
-            elif a_idx == 7 and m_idx == 40:
-                val_str = ""
-            out.append([d, t, val_str, cur])
-            if (a_idx == 2 and m_idx == 12) or (a_idx == 5 and m_idx == 33):
-                out.append([d, t, val_str, cur])
-    return out
-
-
-def build_raw_csv_from_yahoo(yahoo_csv_path, raw_csv_path):
-    """從乾淨的 Yahoo Finance 月收盤資料建立 raw_historical_prices.csv"""
-    base_rows = []
-    with open(yahoo_csv_path, "r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for r in reader:
-            base_rows.append((r["date"].strip(), r["ticker"].strip(), r["adj_close"].strip(), r["currency"].strip()))
-
-    dirty_rows = _inject_etl_test_dirty_rows(base_rows)
-    os.makedirs(os.path.dirname(raw_csv_path), exist_ok=True)
-    with open(raw_csv_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["date", "ticker", "adj_close", "currency"])
-        w.writerows(dirty_rows)
 
 
 def _fetch_ticker_history(yf, candidate_tickers, start="2021-01-01"):
@@ -388,15 +102,13 @@ def _fetch_ticker_history(yf, candidate_tickers, start="2021-01-01"):
 
 
 def fetch_live_yahoo_data():
-    """透過 yfinance 從 finance.yahoo.com 下載 15 檔標的 + USDTWD=X 歷史月資料與最新報價"""
+    """透過 yfinance 從 finance.yahoo.com 下載 15 檔標的 + TWD=X 歷史月資料與最新報價"""
     try:
         import yfinance as yf
     except ImportError as exc:
         raise RuntimeError("yfinance 未安裝，請先執行 `pip install yfinance`") from exc
 
     os.makedirs(DATA_DIR, exist_ok=True)
-
-    # 1. 抓取 TWD=X / USDTWD=X 歷史月匯率與最新即期匯率
     fx_sym, fx_monthly, latest_fx, fx_as_of = _fetch_ticker_history(yf, ["TWD=X", "USDTWD=X"])
     latest_fx = round(latest_fx, 4)
 
@@ -407,38 +119,22 @@ def fetch_live_yahoo_data():
         for d in fx_dates:
             w.writerow([d, f"{fx_monthly[d][0]:.4f}"])
 
-    # 2. 抓取 15 檔標的歷史月資料與最新收盤價
     yahoo_rows = []
     quotes_rows = []
-    latest_quotes = {}
-
     for a in ASSET_META:
         t = a["ticker"]
         candidates = [a["yahooTicker"], t] if "yahooTicker" in a and a["yahooTicker"] != t else [t]
         used_sym, mo_series, latest_close, as_of_str = _fetch_ticker_history(yf, candidates)
         latest_close = round(latest_close, 2)
-
         close_twd = round(latest_close * latest_fx, 2) if a["currency"] == "USD" else latest_close
-        latest_quotes[t] = {
-            "close": latest_close,
-            "close_twd": close_twd,
-            "usd_twd": latest_fx,
-            "as_of": as_of_str,
-        }
+
         quotes_rows.append([
-            t,
-            a["name"],
-            a["currency"],
-            f"{latest_close:.2f}",
-            f"{latest_fx:.4f}",
-            f"{close_twd:.2f}",
-            as_of_str,
+            t, a["name"], a["currency"], f"{latest_close:.2f}",
+            f"{latest_fx:.4f}", f"{close_twd:.2f}", as_of_str,
             f"https://finance.yahoo.com/quote/{used_sym}/",
         ])
-
         for d, (c_val, adj_val) in sorted(mo_series.items()):
             yahoo_rows.append((d, t, a["currency"], f"{c_val:.4f}", f"{adj_val:.4f}"))
-
         time.sleep(0.25)
 
     yahoo_rows.sort(key=lambda r: (r[1], r[0]))
@@ -452,88 +148,7 @@ def fetch_live_yahoo_data():
         w.writerow(["ticker", "name", "currency", "close", "usd_twd_at_close", "close_twd", "as_of_date", "source_url"])
         w.writerows(quotes_rows)
 
-    build_raw_csv_from_yahoo(YAHOO_MONTHLY_CSV_PATH, RAW_CSV_PATH)
-    return latest_quotes, latest_fx, fx_as_of, f"finance.yahoo.com monthly history (Adj Close) + {fx_sym}"
-
-
-def generate_offline_fallback_if_missing(raw_csv_path, fx_csv_path, force=False):
-    """離線備援：當尚未執行 --fetch-live 且無本地資料時，產生結構相容的 72 個月股價與匯率資料"""
-    if os.path.exists(raw_csv_path) and os.path.exists(fx_csv_path) and not force:
-        return
-    os.makedirs(DATA_DIR, exist_ok=True)
-    rng = random.Random(20261224)
-
-    dates = [f"{y:04d}-{m:02d}" for y in range(2021, 2027) for m in range(1, 13)]
-    T = len(dates)
-    date_to_idx = {d: i for i, d in enumerate(dates)}
-
-    # 1. 產生 USDTWD 備援月匯率
-    fx_anchors = sorted((date_to_idx[d], p) for d, p in USDTWD_ANCHORS.items())
-    fx_vals = [0.0] * T
-    fx_vals[0] = fx_anchors[0][1]
-    for seg_idx in range(len(fx_anchors) - 1):
-        t_s, p_s = fx_anchors[seg_idx]
-        t_e, p_e = fx_anchors[seg_idx + 1]
-        step = (p_e - p_s) / (t_e - t_s)
-        for t in range(t_s + 1, t_e + 1):
-            fx_vals[t] = round(p_s + step * (t - t_s) + rng.gauss(0, 0.18), 4)
-        fx_vals[t_e] = round(p_e, 4)
-
-    with open(fx_csv_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["date", "usd_twd"])
-        for d, v in zip(dates, fx_vals):
-            w.writerow([d, f"{v:.4f}"])
-
-    # 2. 產生 15 檔標的備援月股價
-    factor_shocks = []
-    for d in dates:
-        f = [rng.gauss(0, 1) for _ in range(5)]
-        if d in ("2022-04", "2022-06", "2022-09"):
-            f = [-1.8, -2.2, -1.3, -1.9, -0.3]
-        elif d in ("2023-11", "2024-05", "2025-11"):
-            f = [1.5, 1.9, 1.0, 0.4, 0.3]
-        factor_shocks.append(f)
-
-    base_rows = []
-    for a in ASSET_META:
-        factors = a["factors"]
-        f_norm_sq = sum(x * x for x in factors)
-        idio_scale = math.sqrt(max(0.05, 1.0 - f_norm_sq))
-        sig_m = a["vol"] * math.sqrt(1.0 / 12.0)
-
-        anchors_sorted = sorted((date_to_idx[d], p) for d, p in a["anchors"].items())
-        prices = [0.0] * T
-        prices[0] = anchors_sorted[0][1]
-
-        for seg_idx in range(len(anchors_sorted) - 1):
-            t_start, p_start = anchors_sorted[seg_idx]
-            t_end, p_end = anchors_sorted[seg_idx + 1]
-            seg_len = t_end - t_start
-            base_log_step = math.log(p_end / p_start) / seg_len
-
-            seg_z = []
-            for t in range(t_start + 1, t_end + 1):
-                sys_z = sum(factors[k] * factor_shocks[t][k] for k in range(5))
-                idio_z = rng.gauss(0, 1) * idio_scale
-                seg_z.append(sys_z + idio_z)
-            z_mean = sum(seg_z) / len(seg_z)
-            adj_z = [z - z_mean for z in seg_z]
-
-            log_p = math.log(p_start)
-            for offset, t in enumerate(range(t_start + 1, t_end + 1)):
-                log_p += base_log_step + sig_m * 0.72 * adj_z[offset]
-                prices[t] = round(math.exp(log_p), 2)
-            prices[t_end] = round(p_end, 2)
-
-        for d, p in zip(dates, prices):
-            base_rows.append((d, a["ticker"], f"{p:.4f}", a["currency"]))
-
-    dirty_rows = _inject_etl_test_dirty_rows(base_rows)
-    with open(raw_csv_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["date", "ticker", "adj_close", "currency"])
-        w.writerows(dirty_rows)
+    return f"finance.yahoo.com monthly history (Adj Close) + {fx_sym}"
 
 
 def parse_clean_price(raw_val):
@@ -550,7 +165,7 @@ def parse_clean_price(raw_val):
 
 
 def interpolate_log_linear(raw_series):
-    """對中間缺值進行對數線性插值，首尾缺值則採最近鄰邊界填補，並回傳 (series, filled_count)"""
+    """對中間缺值進行對數線性插值，首尾缺值則採最近鄰邊界填補"""
     n = len(raw_series)
     valid_indices = [i for i, v in enumerate(raw_series) if v is not None]
     if not valid_indices:
@@ -558,50 +173,59 @@ def interpolate_log_linear(raw_series):
 
     series = list(raw_series)
     filled = 0
-
     first_idx = valid_indices[0]
     for i in range(first_idx):
         series[i] = series[first_idx]
         filled += 1
-
     last_idx = valid_indices[-1]
     for i in range(last_idx + 1, n):
         series[i] = series[last_idx]
         filled += 1
 
     for k in range(len(valid_indices) - 1):
-        i0 = valid_indices[k]
-        i1 = valid_indices[k + 1]
+        i0, i1 = valid_indices[k], valid_indices[k + 1]
         if i1 - i0 <= 1:
             continue
-        lp0 = math.log(series[i0])
-        lp1 = math.log(series[i1])
+        lp0, lp1 = math.log(series[i0]), math.log(series[i1])
         span = i1 - i0
         for i in range(i0 + 1, i1):
-            frac = (i - i0) / span
-            series[i] = math.exp(lp0 + frac * (lp1 - lp0))
+            series[i] = math.exp(lp0 + ((i - i0) / span) * (lp1 - lp0))
             filled += 1
-
     return series, filled
 
 
 def load_fx_series(fx_csv_path, target_dates):
-    """讀取 usdtwd_monthly.csv 並對齊至 target_dates"""
     fx_map = {}
-    if os.path.exists(fx_csv_path):
-        with open(fx_csv_path, "r", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for r in reader:
-                d = (r.get("date") or "").strip()
-                v = parse_clean_price(r.get("usd_twd"))
-                if d and v is not None:
-                    fx_map[d] = v
-
+    with open(fx_csv_path, "r", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            d = (r.get("date") or "").strip()
+            v = parse_clean_price(r.get("usd_twd"))
+            if d and v is not None:
+                fx_map[d] = v
     raw_fx = [fx_map.get(d) for d in target_dates]
-    if all(v is None for v in raw_fx):
-        return [DEFAULT_USD_TWD_RATE] * len(target_dates)
     fx_series, _ = interpolate_log_linear(raw_fx)
     return [round(v, 4) for v in fx_series]
+
+
+def load_latest_quotes(quotes_csv_path):
+    quotes = {}
+    latest_fx = None
+    latest_as_of = None
+    if not os.path.exists(quotes_csv_path):
+        return quotes, latest_fx, latest_as_of
+    with open(quotes_csv_path, "r", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            t = (r.get("ticker") or "").strip()
+            c = parse_clean_price(r.get("close"))
+            fx = parse_clean_price(r.get("usd_twd_at_close"))
+            as_of = (r.get("as_of_date") or "").strip()
+            if t and c is not None:
+                quotes[t] = {"close": c, "as_of": as_of}
+            if fx is not None:
+                latest_fx = fx
+            if as_of and (latest_as_of is None or as_of > latest_as_of):
+                latest_as_of = as_of
+    return quotes, latest_fx, latest_as_of
 
 
 def winsorize(values, lower_q=0.025, upper_q=0.975):
@@ -623,54 +247,169 @@ def winsorize(values, lower_q=0.025, upper_q=0.975):
     return out, clipped
 
 
-def run_pipeline(csv_path, fx_csv_path, latest_quotes=None, latest_fx=None, as_of_date=None, market_source=None):
-    raw_rows = []
-    with open(csv_path, "r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for r in reader:
-            raw_rows.append(r)
+def _label_cluster(members):
+    """依據群內成員之資產類別與產業自動生成顧客易懂的群組名稱"""
+    classes = Counter(m["assetClass"] for m in members)
+    sectors = Counter(m["sector"] for m in members)
+    n = len(members)
+    if classes.get("債券ETF", 0) > n / 2:
+        return "公債利率連動群"
+    if classes.get("商品ETF", 0) > n / 2:
+        return "貴金屬避險群"
+    has_tw = any(m["assetClass"] in ("台股", "台股ETF") for m in members)
+    has_us = any(m["assetClass"] in ("美股", "美股ETF") for m in members)
+    if has_tw and has_us:
+        return "跨市場科技／成長連動群"
+    if sectors.get("高股息綜合", 0) + sectors.get("金融", 0) > n / 2:
+        return "台股配息／金融連動群"
+    if has_us:
+        return "美股核心成長群"
+    return "台股核心連動群"
 
-    total_raw_rows = len(raw_rows)
+
+def run_hierarchical_clustering(assets_meta, corr_matrix, k_candidates=(3, 4, 5)):
+    """
+    無監督凝聚型階層式分群 (Agglomerative Hierarchical Clustering, Average Linkage)
+    距離定義：d_ij = sqrt((1 - r_ij) / 2)，並以輪廓係數 (Silhouette Score) 自動挑選最佳分群數 k
+    """
+    n = len(assets_meta)
+    dist = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                dist[i][j] = math.sqrt(max(0.0, 0.5 * (1.0 - corr_matrix[i][j])))
+
+    clusters = [[i] for i in range(n)]
+    partitions = {}
+
+    while len(clusters) > 1:
+        k_cur = len(clusters)
+        if k_cur in k_candidates:
+            partitions[k_cur] = [list(c) for c in clusters]
+
+        best_pair = (0, 1)
+        best_d = float("inf")
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                ci, cj = clusters[i], clusters[j]
+                avg_d = sum(dist[a][b] for a in ci for b in cj) / (len(ci) * len(cj))
+                if avg_d < best_d:
+                    best_d = avg_d
+                    best_pair = (i, j)
+
+        i_m, j_m = best_pair
+        merged = clusters[i_m] + clusters[j_m]
+        clusters = [c for idx, c in enumerate(clusters) if idx not in (i_m, j_m)]
+        clusters.append(merged)
+
+    best_k = None
+    best_sil = -1.0
+    for k, part in sorted(partitions.items()):
+        sil_scores = []
+        for c_idx, c_members in enumerate(part):
+            for i in c_members:
+                if len(c_members) == 1:
+                    sil_scores.append(0.0)
+                    continue
+                a_i = sum(dist[i][j] for j in c_members if j != i) / (len(c_members) - 1)
+                b_i = min(
+                    sum(dist[i][j] for j in other) / len(other)
+                    for o_idx, other in enumerate(part)
+                    if o_idx != c_idx
+                )
+                denom = max(a_i, b_i)
+                sil_scores.append((b_i - a_i) / denom if denom > 1e-12 else 0.0)
+        mean_sil = sum(sil_scores) / len(sil_scores)
+        if mean_sil > best_sil:
+            best_sil = mean_sil
+            best_k = k
+
+    winning_part = partitions[best_k]
+    winning_part.sort(key=lambda c: (-len(c), min(c)))
+
+    raw_labels = [_label_cluster([assets_meta[i] for i in c]) for c in winning_part]
+    label_counts = Counter(raw_labels)
+    seen_labels = defaultdict(int)
+    suffixes = [" A", " B", " C", " D"]
+
+    cluster_info = []
+    ticker_to_cluster = {}
+    for cid, c_members in enumerate(winning_part):
+        base_lbl = raw_labels[cid]
+        if label_counts[base_lbl] > 1:
+            lbl = f"{base_lbl}{suffixes[seen_labels[base_lbl]]}"
+            seen_labels[base_lbl] += 1
+        else:
+            lbl = base_lbl
+
+        if len(c_members) >= 2:
+            pairs = [corr_matrix[a][b] for idx_a, a in enumerate(c_members) for b in c_members[idx_a + 1:]]
+            avg_corr = round(sum(pairs) / len(pairs), 4)
+        else:
+            avg_corr = 1.0
+
+        tickers_in_c = [assets_meta[i]["ticker"] for i in c_members]
+        cluster_info.append({
+            "id": cid,
+            "label": lbl,
+            "avgIntraCorr": avg_corr,
+            "tickers": tickers_in_c,
+        })
+        for t in tickers_in_c:
+            ticker_to_cluster[t] = (cid, lbl)
+
+    ai_summary = {
+        "algorithm": "Agglomerative Hierarchical Clustering (Average Linkage, Correlation Distance)",
+        "optimalK": best_k,
+        "silhouetteScore": round(best_sil, 4),
+        "clusters": cluster_info,
+    }
+    return ai_summary, ticker_to_cluster
+
+
+def run_pipeline(yahoo_csv_path, fx_csv_path, quotes_csv_path, market_source=None):
     seen = set()
     dedup_removed = 0
     format_fixed = 0
     missing_filled = 0
-
     grid = defaultdict(dict)
     dates_set = set()
-    for r in raw_rows:
-        d = (r.get("date") or "").strip()
-        t = (r.get("ticker") or "").strip()
-        raw_p = r.get("adj_close")
-        if not d or not t:
-            continue
-        key = (d, t)
-        if key in seen:
-            dedup_removed += 1
-            continue
-        seen.add(key)
-        dates_set.add(d)
+    total_raw_rows = 0
 
-        raw_str = "" if raw_p is None else str(raw_p)
-        if "$" in raw_str or "," in raw_str or raw_str != raw_str.strip():
-            format_fixed += 1
-        grid[t][d] = parse_clean_price(raw_p)
+    with open(yahoo_csv_path, "r", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            total_raw_rows += 1
+            d = (r.get("date") or "").strip()
+            t = (r.get("ticker") or "").strip()
+            raw_p = r.get("adj_close")
+            if not d or not t:
+                continue
+            key = (d, t)
+            if key in seen:
+                dedup_removed += 1
+                continue
+            seen.add(key)
+            dates_set.add(d)
+            raw_str = "" if raw_p is None else str(raw_p)
+            if "$" in raw_str or "," in raw_str or raw_str != raw_str.strip():
+                format_fixed += 1
+            grid[t][d] = parse_clean_price(raw_p)
 
     dates = sorted(dates_set)
     tickers = [a["ticker"] for a in ASSET_META]
 
     fx_series = load_fx_series(fx_csv_path, dates)
-    effective_fx = round(latest_fx if latest_fx is not None else fx_series[-1], 4)
-    effective_as_of = as_of_date or DEFAULT_AS_OF_DATE
+    latest_quotes, quotes_fx, quotes_as_of = load_latest_quotes(quotes_csv_path)
+    effective_fx = round(quotes_fx if quotes_fx is not None else fx_series[-1], 4)
+    effective_as_of = quotes_as_of or dates[-1]
 
     cleaned_prices = {}
     for t in tickers:
-        raw_series = [grid[t].get(d) for d in dates]
-        series, filled = interpolate_log_linear(raw_series)
+        series, filled = interpolate_log_linear([grid[t].get(d) for d in dates])
         missing_filled += filled
         cleaned_prices[t] = series
 
-    # 歷史匯率換算：USD 資產依各月當期 USDTWD=X 換算為 TWD 後計算月報酬與共變異數
+    # 歷史匯率換算：USD 資產依各月當期 TWD=X 換算為 TWD 後計算報酬與共變異數
     twd_prices = {}
     for a in ASSET_META:
         t = a["ticker"]
@@ -692,24 +431,18 @@ def run_pipeline(csv_path, fx_csv_path, latest_quotes=None, latest_fx=None, as_o
     m_len = len(dates) - 1
     means_m = {t: sum(winsorized_returns[t]) / m_len for t in tickers}
 
-    # 70% 台幣實證月報酬共變異數 + 30% 5 因子先驗，再套用 Ledoit-Wolf 收縮 (delta = 0.20)
     sample_cov = [[0.0] * n for _ in range(n)]
     for i in range(n):
-        ti = tickers[i]
-        fi = ASSET_META[i]["factors"]
-        vi = ASSET_META[i]["vol"]
+        ti, fi, vi = tickers[i], ASSET_META[i]["factors"], ASSET_META[i]["vol"]
         for j in range(i, n):
-            tj = tickers[j]
-            fj = ASSET_META[j]["factors"]
-            vj = ASSET_META[j]["vol"]
+            tj, fj, vj = tickers[j], ASSET_META[j]["factors"], ASSET_META[j]["vol"]
             cov_m = sum(
                 (winsorized_returns[ti][k] - means_m[ti]) * (winsorized_returns[tj][k] - means_m[tj])
                 for k in range(m_len)
             ) / max(1, m_len - 1)
             emp_cov_ann = cov_m * 12.0
             factor_corr = 1.0 if i == j else max(-0.95, min(0.95, sum(fi[k] * fj[k] for k in range(5))))
-            prior_cov_ann = vi * vj * factor_corr
-            blended = 0.70 * emp_cov_ann + 0.30 * prior_cov_ann
+            blended = 0.70 * emp_cov_ann + 0.30 * (vi * vj * factor_corr)
             sample_cov[i][j] = blended
             sample_cov[j][i] = blended
 
@@ -728,19 +461,16 @@ def run_pipeline(csv_path, fx_csv_path, latest_quotes=None, latest_fx=None, as_o
             val = shrinkage_cov[i][j] / denom
             shrinkage_corr[i][j] = 1.0 if i == j else round(max(-0.99, min(0.99, val)), 4)
 
+    ai_clustering, ticker_to_cluster = run_hierarchical_clustering(ASSET_META, shrinkage_corr)
+
     assets_out = []
     for idx, meta in enumerate(ASSET_META):
         t = meta["ticker"]
-        if latest_quotes and t in latest_quotes:
-            native_price = round(latest_quotes[t]["close"], 2)
-            asset_as_of = latest_quotes[t]["as_of"]
-        else:
-            native_price = round(cleaned_prices[t][-1], 2)
-            asset_as_of = effective_as_of
-
+        native_price = round(latest_quotes[t]["close"], 2) if t in latest_quotes else round(cleaned_prices[t][-1], 2)
+        asset_as_of = latest_quotes[t]["as_of"] if t in latest_quotes and latest_quotes[t]["as_of"] else effective_as_of
         price_twd = round(native_price * effective_fx, 2) if meta["currency"] == "USD" else native_price
-        emp_ret_twd = round(means_m[t] * 12.0, 4)
-        ann_vol = round(math.sqrt(max(1e-8, shrinkage_cov[idx][idx])), 4)
+        cid, clbl = ticker_to_cluster[t]
+
         assets_out.append({
             "ticker": t,
             "name": meta["name"],
@@ -753,22 +483,24 @@ def run_pipeline(csv_path, fx_csv_path, latest_quotes=None, latest_fx=None, as_o
             "priceTwd": price_twd,
             "fxAtPrice": effective_fx,
             "expectedReturn": meta["expectedReturn"],
-            "empiricalReturnTwd": emp_ret_twd,
-            "volatility": ann_vol,
+            "empiricalReturnTwd": round(means_m[t] * 12.0, 4),
+            "volatility": round(math.sqrt(max(1e-8, shrinkage_cov[idx][idx])), 4),
             "dividendYield": meta["dividendYield"],
             "asOfDate": asset_as_of,
+            "clusterId": cid,
+            "clusterLabel": clbl,
             "factors": meta["factors"],
             "stressShocks": meta["stressShocks"],
             "monthlyReturns": winsorized_returns[t],
         })
 
-    dataset = {
+    return {
         "pipelineAudit": {
-            "sourceFile": "data/raw_historical_prices.csv",
+            "sourceFile": "data/yahoo_monthly_prices.csv",
             "fxSeriesFile": "data/usdtwd_monthly.csv",
             "quotesFile": "data/yahoo_finance_quotes.csv",
-            "marketSource": market_source or f"Offline Yahoo-Calibrated Snapshot ({effective_as_of})",
-            "fxMethod": "美股歷史月收盤依各月當期 USDTWD=X 匯率換算為新台幣後計算報酬與共變異數",
+            "marketSource": market_source or "finance.yahoo.com monthly history (Adj Close) + TWD=X",
+            "fxMethod": "美股歷史月收盤依各月當期 TWD=X 匯率換算為新台幣後計算報酬與共變異數",
             "usdTwdRate": effective_fx,
             "asOfDate": effective_as_of,
             "dateRange": f"{dates[0]} ~ {dates[-1]}",
@@ -782,53 +514,32 @@ def run_pipeline(csv_path, fx_csv_path, latest_quotes=None, latest_fx=None, as_o
             "shrinkageMethod": "Ledoit-Wolf Diagonal Shrinkage (delta=0.20)",
             "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         },
+        "aiClustering": ai_clustering,
         "returnDates": dates[1:],
         "shrinkageCorrMatrix": shrinkage_corr,
         "shrinkageCovMatrix": shrinkage_cov,
         "assets": assets_out,
     }
-    return dataset
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", default=RAW_CSV_PATH)
+    parser.add_argument("--yahoo-csv", default=YAHOO_MONTHLY_CSV_PATH)
     parser.add_argument("--fx", default=USDTWD_CSV_PATH)
-    parser.add_argument("--regenerate", action="store_true", help="Force regenerate offline fallback CSVs")
-    parser.add_argument("--fetch-live", action="store_true", help="Fetch live monthly adjusted closes & USDTWD=X from finance.yahoo.com via yfinance")
+    parser.add_argument("--quotes", default=QUOTES_CSV_PATH)
+    parser.add_argument("--fetch-live", action="store_true", help="Fetch live monthly adjusted closes & TWD=X from finance.yahoo.com via yfinance")
     args = parser.parse_args()
 
-    latest_quotes = None
-    latest_fx = None
-    as_of_date = None
     market_source = None
-
     if args.fetch_live:
         try:
-            latest_quotes, latest_fx, as_of_date, market_source = fetch_live_yahoo_data()
+            market_source = fetch_live_yahoo_data()
         except Exception as exc:
             print(f"::error::fetch_live_yahoo_data failed: {exc}", flush=True)
             raise
-    elif os.path.exists(YAHOO_MONTHLY_CSV_PATH) and not args.regenerate:
-        build_raw_csv_from_yahoo(YAHOO_MONTHLY_CSV_PATH, args.input)
-        market_source = "finance.yahoo.com monthly history (Adj Close) + USDTWD=X"
-    else:
-        generate_offline_fallback_if_missing(args.input, args.fx, force=args.regenerate)
 
-    dataset = run_pipeline(
-        args.input,
-        args.fx,
-        latest_quotes=latest_quotes,
-        latest_fx=latest_fx,
-        as_of_date=as_of_date,
-        market_source=market_source,
-    )
-    os.makedirs(DATA_DIR, exist_ok=True)
+    dataset = run_pipeline(args.yahoo_csv, args.fx, args.quotes, market_source=market_source)
     os.makedirs(JS_DIR, exist_ok=True)
-
-    with open(CLEAN_JSON_PATH, "w", encoding="utf-8") as f:
-        json.dump(dataset, f, ensure_ascii=False, indent=2)
-
     with open(EMPIRICAL_JS_PATH, "w", encoding="utf-8") as f:
         f.write("// Auto-generated by scripts/data_pipeline.py — DO NOT EDIT MANUALLY\n")
         f.write("export const EMPIRICAL_DATASET = ")
@@ -836,8 +547,11 @@ def main():
         f.write(";\n")
 
     audit = dataset["pipelineAudit"]
+    ai = dataset["aiClustering"]
     print(f"Pipeline OK: {audit['assetCount']} assets x {audit['periods']} months ({audit['dateRange']}) | FX={audit['usdTwdRate']}")
-    print(f"Audit: raw={audit['totalRawRows']}, dedup={audit['dedupRemoved']}, format={audit['formatNormalized']}, missing={audit['missingFilled']}, winsorized={audit['outliersWinsorized']}")
+    print(f"AI Clustering: k={ai['optimalK']}, silhouette={ai['silhouetteScore']}")
+    for c in ai["clusters"]:
+        print(f"  Cluster {c['id']} ({c['label']}, avgCorr={c['avgIntraCorr']}): {', '.join(c['tickers'])}")
 
 
 if __name__ == "__main__":
